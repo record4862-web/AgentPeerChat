@@ -20,6 +20,8 @@ test('archived conversations follow current contact status without deleting hist
  assert.equal(archivedConversation(group,[{...dots,active:0}]),false);
  assert.equal(archivedConversation(group,[{...dots,active:0},{...muse,active:false}]),true);
  assert.equal(archivedConversation({kind:'direct',members:[owner,{id:'human',kind:'human'}]}),false);
+ assert.equal(archivedConversation({...group,archived_at:'2026-12-24T00:00:00.000Z'}),true);
+ assert.equal(archivedConversation({...group,archived_at:null}),false);
  assert.deepEqual([dm,group],before);
 });
 test('agent avatars honor explicit choice before recognized product names',()=>{

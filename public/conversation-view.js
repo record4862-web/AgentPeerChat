@@ -10,8 +10,10 @@ export function avatarIcon(person) {
   return null;
 }
 
-// A conversation with no enabled peer belongs in history, not the daily chat list.
+// A conversation the owner archived, or one with no enabled peer, belongs in
+// history, not the daily chat list.
 export function archivedConversation(thread, principals = []) {
+ if (thread.archived_at) return true;
  const directory=new Map(principals.map(person=>[person.id,person]));
  const peers=threadPeople(thread).filter(person=>!['owner','human'].includes(person.kind));
  return peers.length>0&&(thread.kind==='direct'?peers.some(person=>isDisabled(directory.get(person.id)||person)):peers.every(person=>isDisabled(directory.get(person.id)||person)));

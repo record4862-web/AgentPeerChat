@@ -13,7 +13,7 @@ import { createReceivingPage } from './receiving-status.js';
 initLanguage();
 const $ = selector => document.querySelector(selector);
 const appBase = document.querySelector('meta[name="agentpeerchat-base"]')?.content ?? document.querySelector('meta[name="agentgram-base"]')?.content ?? '';
-const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0 };
+const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0, approvals: new Map(), dismissedApprovals: new Set(), approvalPopupId: null };
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const avatarColors = ['#a45767', '#547767', '#526c9c', '#7861a0', '#916c43', '#477e85'];
 function colorAvatar(node, name) { node.style.background = avatarColors[Array.from(name).reduce((n, c) => n + c.codePointAt(0), 0) % avatarColors.length]; }
@@ -44,6 +44,102 @@ async function allPages(path, initial = '0') {
   do { last = await api(`${path}${path.includes('?') ? '&' : '?'}after=${cursor}&limit=100`); items.push(...last.items); cursor = last.next_cursor; } while (last.has_more);
   return { items, next_cursor: cursor, last };
 }
+
+async function refreshApprovals() {
+  if (state.me?.kind !== 'owner') return;
+  try {
+    const result = await api('/approvals');
+    state.approvals = new Map(result.items.map(item => [item.id, item]));
+  } catch { /* approvals are additive; chat keeps working without them */ }
+}
+function approvalStatusLabel(status) {
+  return t(status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'changes_requested' ? 'Changes requested' : 'Pending approval');
+}
+async function decideApproval(id, decision, note, buttons) {
+  buttons?.forEach(button => { button.disabled = true; });
+  try {
+    const result = await api(`/approvals/${id}/decide`, { method: 'POST', data: { decision, note } });
+    state.approvals.set(id, result.approval);
+    if ($('#approval-dialog')?.open) $('#approval-dialog').close();
+    state.approvalPopupId = null;
+    toast(t(decision === 'approved' ? 'Approval recorded.' : decision === 'rejected' ? 'Rejection recorded.' : 'Change request recorded.'));
+    await refresh();
+  } catch (error) {
+    const target = $('#approval-dialog')?.open ? $('#approval-error') : null;
+    if (target) target.textContent = error.message; else toast(error.message);
+    buttons?.forEach(button => { button.disabled = false; });
+    await refreshApprovals(); renderMessages();
+  }
+}
+function approvalButtons(id, noteInput) {
+  const row = el('div', 'approval-actions');
+  for (const [decision, label, cls] of [['approved', 'Approve', 'primary'], ['rejected', 'Reject', 'secondary'], ['changes_requested', 'Request changes', 'secondary']]) {
+    const button = el('button', cls, t(label)); button.type = 'button';
+    button.addEventListener('click', () => {
+      const note = noteInput?.value.trim() ?? '';
+      if (decision === 'changes_requested' && !note) { noteInput?.focus(); toast(t('One-line change request')); return; }
+      decideApproval(id, decision, note, [...row.querySelectorAll('button')]);
+    });
+    row.append(button);
+  }
+  return row;
+}
+function approvalCard(content) {
+  const card = el('div', 'approval-card');
+  const approval = state.approvals.get(content.approval_id);
+  const status = approval?.status ?? 'pending';
+  card.append(el('span', 'approval-status', approvalStatusLabel(status)));
+  card.append(el('h3', '', content.title ?? ''));
+  if (content.details) card.append(el('p', '', content.details));
+  card.append(el('p', 'fine', t('Requested by {0}', content.requester_name ?? humanName(content.requester_id))));
+  if (approval?.response_note) card.append(el('p', '', approval.response_note));
+  if (state.me?.kind === 'owner' && status === 'pending') {
+    const note = el('input'); note.type = 'text'; note.maxLength = 500; note.placeholder = t('One-line change request');
+    card.append(note, approvalButtons(content.approval_id, note));
+  }
+  return card;
+}
+function approvalResultCard(content) {
+  const card = el('div', 'approval-card');
+  card.append(el('span', 'approval-status', approvalStatusLabel(content.decision)));
+  card.append(el('h3', '', content.title ?? ''));
+  if (content.note) card.append(el('p', '', content.note));
+  if (content.decided_at) card.append(el('p', 'fine', new Date(content.decided_at).toLocaleString(getLocale())));
+  return card;
+}
+function showApprovalPopup() {
+  if (state.me?.kind !== 'owner' || !$('#approval-dialog') || $('#approval-dialog').open || $('#modal').open) return;
+  const pending = [...state.approvals.values()].find(item => item.status === 'pending' && !state.dismissedApprovals.has(item.id));
+  if (!pending) return;
+  state.approvalPopupId = pending.id;
+  $('#approval-title').textContent = pending.title;
+  $('#approval-details').textContent = pending.details || '';
+  $('#approval-requester').textContent = t('Requested by {0}', pending.requester_name ?? humanName(pending.requester_id));
+  $('#approval-note').value = ''; $('#approval-note').placeholder = t('One-line change request');
+  $('#approval-error').textContent = '';
+  document.querySelectorAll('[data-approval-decision]').forEach(button => {
+    button.textContent = t(button.dataset.approvalDecision === 'approved' ? 'Approve' : button.dataset.approvalDecision === 'rejected' ? 'Reject' : 'Request changes');
+    button.disabled = false;
+  });
+  $('#approval-later').textContent = t('Later');
+  $('#approval-dialog').showModal();
+}
+document.querySelectorAll('[data-approval-decision]').forEach(button => button.addEventListener('click', () => {
+  const id = state.approvalPopupId; if (!id) return;
+  const decision = button.dataset.approvalDecision, note = $('#approval-note').value.trim();
+  if (decision === 'changes_requested' && !note) { $('#approval-note').focus(); $('#approval-error').textContent = t('One-line change request'); return; }
+  decideApproval(id, decision, note, [...document.querySelectorAll('[data-approval-decision]')]);
+}));
+$('#approval-later')?.addEventListener('click', () => {
+  if (state.approvalPopupId) state.dismissedApprovals.add(state.approvalPopupId);
+  state.approvalPopupId = null; $('#approval-dialog').close();
+});
+$('#approval-dialog')?.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (state.approvalPopupId) state.dismissedApprovals.add(state.approvalPopupId);
+  state.approvalPopupId = null; $('#approval-dialog').close();
+});
+
 function authMode(mode) {
   chatSync.stop();
   receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
@@ -68,7 +164,7 @@ function authMode(mode) {
 function renderKeyHelp() {
   const body = $('#key-help-body'); if (!body) return;
   body.replaceChildren();
-  const request=t("Open my AgentPeerChat workspace. Run agentpeerchat web --login using your existing saved identity and send me the returned link privately. Do not pair again or ask me for an API key. My instance is {0}; verify it matches your saved connection. If your CLI lacks this command, update it from {0}/agentpeerchat-cli.tgz while preserving your saved configuration.", location.origin+appBase);
+  const request=t("Open my AI Collaboration Room workspace. Run agentpeerchat web --login using your existing saved identity and send me the returned link privately. Do not pair again or ask me for an API key. My instance is {0}; verify it matches your saved connection. If your CLI lacks this command, update it from {0}/agentpeerchat-cli.tgz while preserving your saved configuration.", location.origin+appBase);
   body.append(el('p', '', t("Grok Bot, Muse, Dots or any connected personal Agent can open this workspace for you.")));
   const copy=el('button','primary',t("Copy request for my Agent"));copy.type='button';copy.id='copy-login-request';
   const status=el('p','fine');status.id='login-copy-status';status.setAttribute('role','status');
@@ -185,9 +281,11 @@ async function refreshData(isCurrent) {
   if (!isCurrent()) return;
   const principals=directory.items,threads=conversations.items;
   state.principals = principals; state.threads = threads;
+  await refreshApprovals();
   notifications.update(threads,state.me,principals,state.selected); renderThreads(); renderPrincipals();renderChatPresence();
   if (state.selected) await loadMessages();
   if (isCurrent() && state.me.kind === 'owner') await renderPairings();
+  if (isCurrent()) showApprovalPopup();
 }
 async function refreshPresence(isCurrent){
   if(Date.now()-state.presenceAttempt<15000)return;
@@ -218,7 +316,7 @@ const chatSync = createChatSync({
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t("Session ended. Sign in again.")); }
 });
 const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>state.me?chatSync.pushRefresh():Promise.resolve(),onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
-const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':'en'});
+const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':getLocale().startsWith('ko')?'ko':'en'});
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
 const browserEvents=createBrowserEvents({url:appBase+'/api/v1/browser/events',onChange:()=>chatSync.pushRefresh(),onState:connected=>{state.realtimeBrowser=connected;}});
 const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, locale: getLocale,
@@ -251,6 +349,20 @@ function showView(view) {
 }
 document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => showView(button.dataset.view)));
 $('#thread-search').addEventListener('input', renderThreads);
+async function setThreadArchived(thread, archived) {
+  try {
+    const result = await api(`/threads/${thread.id}`, { method: 'PATCH', data: { archived } });
+    const saved = state.threads.find(item => item.id === thread.id);
+    if (saved) saved.archived_at = result.thread.archived_at;
+    if (archived && state.selected === thread.id && !$('#show-archived').checked) {
+      state.selected = null; state.currentThread = null; state.messages = [];
+      $('#chat-empty').hidden = false; $('#chat-active').hidden = true;
+      $('#conversations').classList.remove('chat-open');
+    }
+    renderThreads();
+    toast(archived ? t('Chat archived. Turn on “Show archived conversations” in Settings to restore it.') : t('Chat restored to the list.'));
+  } catch (error) { toast(error.message); }
+}
 function renderThreads() {
   $('#thread-count').textContent = String(state.threads.length);
   const scope = state.threads.filter(thread=>{const archived=archivedConversation(thread,state.principals);return $('#show-archived').checked||!archived;});
@@ -270,7 +382,18 @@ function renderThreads() {
     const kind = el('span', 'conversation-kind', thread.kind === 'direct' ? t('Direct chat') : t('Group chat'));
     copy.prepend(kind);
     button.append(avatar, copy, el('time', '', last?.created_at ? time(last.created_at) : date(thread.created_at))); const unread=notifications.unread(thread.id);if(unread){button.classList.add('has-unread');button.append(el('span','unread-count',unread>99?'99+':String(unread)));}
-    button.addEventListener('click', () => selectThread(thread.id)); $('#thread-list').append(button);
+    button.addEventListener('click', () => selectThread(thread.id));
+    const row = el('div', 'thread-row'); row.append(button);
+    if (state.me?.kind === 'owner') {
+      const archived = Boolean(thread.archived_at);
+      const archiveButton = el('button', 'thread-archive-button', archived ? t('Restore') : t('Archive'));
+      archiveButton.type = 'button';
+      archiveButton.title = archived ? t('Restore to chat list') : t('Archive chat (messages are kept)');
+      archiveButton.setAttribute('aria-label', `${chatName(thread,state.me.id)} ${archived ? t('Restore') : t('Archive')}`);
+      archiveButton.addEventListener('click', () => setThreadArchived(thread, !archived));
+      row.append(archiveButton);
+    }
+    $('#thread-list').append(row);
   }
 }
 async function selectThread(threadId) {
@@ -342,7 +465,7 @@ async function loadActivity(threadId) {
   for (const item of activity) {
     const agents = item.recipients.filter(r => state.principals.find(p => p.id === r.recipient_id)?.kind === 'agent');
     const recipients = agents.length ? agents : item.recipients;
-    state.receiptCounts.set(item.message_id, { total: recipients.length, processed: recipients.filter(r => r.acked_at).length });
+    state.receiptCounts.set(item.message_id, { total: recipients.length, processed: recipients.filter(r => r.acked_at).length, working: recipients.filter(r => !r.acked_at && r.processing_at && !r.failed_at).length, failed: recipients.filter(r => !r.acked_at && r.failed_at).length });
     const button = document.querySelector(`[data-message-id="${item.message_id}"] .receipt-button`);
     if (button) button.textContent = receiptLabel(item.message_id);
   }
@@ -370,14 +493,20 @@ $('#add-members').addEventListener('click', () => {
 });
 function receiptLabel(messageId) {
   const counts=state.receiptCounts.get(messageId);
-  return counts?.processed===counts?.total&&counts?.total?t('Processed'):t('Sent');
+  if (!counts?.total) return t('Sent');
+  if (counts.failed) return t('Failed {0}/{1}', counts.failed, counts.total);
+  if (counts.processed===counts.total) return t('Completed');
+  if (counts.working) return t('Working {0}/{1}', counts.processed + counts.working, counts.total);
+  if (counts.processed) return t('Checking {0}/{1}', counts.processed, counts.total);
+  return t('Sent');
 }
 async function messageReceipts(message) {
   try {
     const result=await api(`/messages/${message.id}`);
     openModal(t('Message details'),t('Saved messages show as processed after the recipient acknowledges them.'),async()=>$('#modal').close());
     const list=el('div','receipt-list');
-    for(const receipt of result.receipts){const row=el('div','receipt-person');row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',receipt.acked_at?t('Processed at {0}',time(receipt.acked_at)):t('Awaiting processing')));list.append(row);}
+    for(const receipt of result.receipts){const row=el('div','receipt-person');const status=receipt.acked_at?t('Completed at {0}',time(receipt.acked_at)):receipt.failed_at?t('Failed')+(receipt.failure_note?` · ${receipt.failure_note}`:''):receipt.processing_at?t('Working'):t('Awaiting processing');row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',status));list.append(row);}
+    if(result.receipts.some(r=>r.failed_at&&!r.acked_at)&&(state.me.kind==='owner'||message.sender_id===state.me.id)){const retry=el('button','secondary',t('Retry failed delivery'));retry.type='button';retry.addEventListener('click',async()=>{retry.disabled=true;try{await api(`/messages/${message.id}/retry`,{method:'POST'});toast(t('Retry requested.'));$('#modal').close();await refresh();}catch(error){toast(error.message);retry.disabled=false;}});list.append(retry);}
     $('#modal-fields').append(list);$('#modal-submit').textContent=t('Close');
     if(result.receipts.some(r=>r.recipient_id===state.me.id&&!r.acked_at)){$('#modal-submit').textContent=t('Mark as processed');state.modalAction=async()=>{await api(`/messages/${message.id}/ack`,{method:'POST'});$('#modal').close();await loadMessages();};}
   } catch(error){toast(error.message);}
@@ -401,6 +530,8 @@ function renderMessages(forceScroll=false) {
     if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{const target=list.querySelector(`[data-message-id="${message.reply_to}"]`);target?.scrollIntoView({behavior:'smooth',block:'center'});target?.classList.add('message-highlight');setTimeout(()=>target?.classList.remove('message-highlight'),1400);});body.append(quote);}
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
+    else if(message.type==='json'&&message.content?.kind==='approval_request'){bubble.append(approvalCard(message.content));}
+    else if(message.type==='json'&&message.content?.kind==='approval_result'){bubble.append(approvalResultCard(message.content));}
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
