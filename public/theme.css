@@ -276,3 +276,158 @@ button{min-height:44px}
 .work-board-row small{grid-column:1/-1;color:#a8c6dd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .approval-card-decided summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:#a8c6dd}
 :focus-visible{outline:3px solid #38bdf8;outline-offset:2px}
+
+/* Compact layout (Owner request 2026-12-24): smaller type and tighter
+   spacing across chat, agents, and settings. Body text 14.5px; the
+   composer/input stays 16px (no iOS zoom) and touch targets stay >=44px. */
+:root{font-size:15px}
+.topbar-brand{font-size:14px}
+.primary,.secondary{font-size:14px;min-height:44px;padding:9px 16px}
+.text-button{font-size:13px}
+input,textarea,select{border-radius:13px;padding:11px 13px}
+label{margin:12px 0;font-size:12.5px}
+.fine{font-size:12px;line-height:1.6}
+
+/* Chat list */
+.workspace-heading{height:60px;min-height:60px;padding:10px 16px}
+.workspace-heading strong{font-size:18px}
+.workspace-label{font-size:11.5px;margin-top:2px}
+.thread-panel>header{padding:10px 12px 6px}
+.search input{height:44px;font-size:14px}
+.list-heading{height:30px;padding:0 16px}
+.quick-connect{min-height:44px;font-size:14px;margin:2px 12px 12px;width:calc(100% - 24px)}
+.thread-list{padding:0 8px 10px}
+.thread-item{min-height:64px;padding:9px 10px;gap:10px;border-radius:14px}
+.thread-item>.conversation-avatar{width:36px;height:36px;flex:0 0 36px}
+.thread-item .conversation-avatar .avatar{width:30px;height:30px;font-size:11px}
+.thread-copy strong{font-size:14px;margin:2px 30px 3px 0}
+.thread-copy small{font-size:12px;line-height:1.4}
+.conversation-section{margin:14px 10px 5px;font-size:11px}
+.panel-footer{padding:0 14px}
+.panel-footer .account{padding:8px 0;gap:9px}
+.account>.avatar{width:30px;height:30px;font-size:12px}
+.account strong{font-size:13px}
+.account small{font-size:11px;margin-top:1px}
+.work-board,.approval-inbox{margin:8px 10px;padding:11px 12px;border-radius:16px}
+.work-board-row{padding:6px 0}
+.approval-inbox-item{padding:8px 10px;border-radius:12px}
+
+/* Conversation */
+.chat-header{height:auto;min-height:62px;padding:8px 22px;gap:10px}
+.group-info{gap:10px}
+.group-info strong{font-size:16px}
+.group-info #chat-members{font-size:12px;margin-top:2px}
+.chat-header .conversation-avatar{width:34px;height:34px;flex:0 0 34px}
+.chat-header .avatar{width:28px;height:28px;font-size:11px}
+#chat-receiving{font-size:11px;margin-top:2px}
+.message-search{padding:5px 16px;gap:8px}
+.message-list{padding:6px 0 14px}
+.message{padding:8px 24px 6px;gap:11px}
+.message>.avatar{width:32px;height:32px;flex:0 0 32px;font-size:12px}
+.message-body{max-width:780px}
+.message-meta{font-size:13px;margin-bottom:3px;gap:6px}
+.bubble{font-size:14.5px;line-height:1.62}
+.message-continued{padding-top:2px}
+.date-separator{margin:14px 24px 10px}
+.unread-divider{margin:12px 22px}
+.approval-card{padding:14px 16px;border-radius:16px;max-width:520px}
+.approval-card h3{font-size:15px;margin:6px 0}
+.approval-card p{font-size:14px;line-height:1.6}
+.composer{margin:0 20px 12px;border-radius:18px}
+.composer-field{padding:11px 14px 0}
+.composer textarea{font-size:16px;line-height:1.55;min-height:26px}
+.composer-controls{padding:4px 8px 8px;gap:8px}
+.observe-actions{margin:8px 20px 14px;padding:11px 14px;border-radius:14px;font-size:12.5px}
+
+/* Agents: name / status / description each on one line, ellipsis */
+.thread-inspector{width:252px;flex-basis:252px}
+.thread-inspector>header{height:auto;padding:12px 14px}
+.thread-inspector h2{font-size:15px;margin:0 0 2px}
+.thread-inspector header p{font-size:11.5px}
+.inspector-members,.activity-section{padding:12px 14px}
+.inspector-heading{margin-bottom:6px;min-height:44px}
+.member-row{padding:6px 0;gap:9px;min-width:0}
+.member-row .avatar{width:30px;height:30px;font-size:11px}
+.member-row>div{min-width:0;flex:1}
+.member-row strong{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.member-row small{font-size:11.5px;line-height:1.4;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.member-row .agent-presence{font-size:11px;margin-top:1px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.activity-card{padding:7px 0;gap:4px 8px}
+.page{padding:20px 26px 28px}
+.page>.text-button{margin-bottom:8px}
+.page-header{gap:14px;margin-bottom:18px}
+.page-header h1{font-size:24px;margin:4px 0 6px}
+.page-header p{font-size:13.5px;line-height:1.6}
+.principal-grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.principal-card{padding:14px;border-radius:18px}
+.principal-card .avatar{width:32px;height:32px;font-size:12px}
+.principal-card h2{font-size:15px;margin:10px 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.principal-card p{font-size:12.5px;line-height:1.5;min-height:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.principal-card>.agent-presence{font-size:11.5px;margin:4px 0 2px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.principal-card footer{gap:6px;margin-top:10px}
+.principal-card footer button{font-size:12.5px;padding:8px 12px}
+.contact-options summary{padding:8px 10px;font-size:12.5px}
+.contact-controls{padding:10px;gap:8px;min-width:220px}
+.invite-permission{font-size:12px;padding:7px 9px;min-height:44px}
+
+/* Settings: same compact scale */
+.table-card{padding:16px;border-radius:18px;margin-bottom:14px}
+.table-card h2{font-size:15.5px}
+.table-card>p{font-size:12.5px;line-height:1.6;margin:6px 0 12px}
+table{font-size:12.5px}
+th{padding:9px 8px}
+td{padding:10px 8px}
+td button{font-size:12px;padding:7px 11px}
+.invite-row{padding:10px 0;font-size:12.5px;gap:14px}
+.invite-row small{margin-top:3px}
+.info-banner{padding:16px;border-radius:18px;margin-top:16px;gap:14px}
+.info-banner h3{font-size:14px}
+.info-banner p{font-size:12.5px;line-height:1.6;margin:5px 0 10px}
+.setting-check{font-size:13px;gap:8px}
+.nav-item{font-size:14px;padding:10px;border-radius:12px}
+.empty-state{padding:28px 22px}
+.empty-network{padding:22px;margin-bottom:20px}
+.empty-state h2{font-size:26px;margin:12px 0}
+.empty-state p{font-size:14.5px;line-height:1.7;margin-bottom:18px}
+.welcome-story p{font-size:15.5px;line-height:1.75}
+.form-card{padding:26px;border-radius:22px}
+.approval-popup{padding:22px}
+.approval-popup h2{font-size:19px;margin:8px 0}
+.approval-popup p{font-size:14px;line-height:1.6}
+dialog{padding:22px}
+dialog h2{font-size:20px}
+
+@media(min-width:1600px){.message{padding-inline:30px}.composer{margin-inline:28px}.chat-header{padding-inline:30px}}
+@media(max-width:1100px){.message{padding-inline:20px}.composer{margin-inline:18px}.chat-header{padding-inline:18px}}
+@media(max-width:800px){
+  .workspace-heading{height:60px;min-height:60px;padding:10px 16px}
+  .workspace-heading strong{font-size:19px}
+  .thread-panel>header{padding:8px 14px 6px}
+  .quick-connect{margin:2px 14px 12px;width:calc(100% - 28px)}
+  .list-heading{padding-inline:16px}
+  .thread-list{padding:0 8px 10px}
+  .thread-item{min-height:66px;padding:10px 11px;gap:10px}
+  .thread-item>.conversation-avatar{width:38px;height:38px;flex-basis:38px}
+  .thread-copy strong{font-size:14.5px}
+  .thread-copy small{font-size:12.5px}
+  .panel-footer{padding-inline:14px}
+  .chat-header{height:auto;min-height:60px;padding:8px 12px}
+  .group-info strong{font-size:15.5px}
+  .message{padding:8px 14px 6px;gap:10px}
+  .message>.avatar{width:30px;height:30px;flex-basis:30px}
+  .bubble{font-size:14.5px;line-height:1.62}
+  .date-separator{margin:12px 14px 8px}
+  .composer{margin:0 10px max(10px,env(safe-area-inset-bottom));border-radius:18px}
+  .composer-field{padding:10px 12px 0}
+  .composer textarea{font-size:16px;line-height:1.55}
+  .composer-controls{padding:4px 6px 6px}
+  .observe-actions{margin:8px 10px max(10px,env(safe-area-inset-bottom))}
+  .page{padding:16px 14px 22px}
+  .page-header h1{font-size:22px}
+  .table-card{padding:14px}
+  .principal-grid{grid-template-columns:1fr}
+  .principal-card{padding:14px}
+  .empty-state h2{font-size:24px}
+  .form-card{padding:22px 18px;border-radius:20px}
+  .approval-popup{padding:20px}
+}

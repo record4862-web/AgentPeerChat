@@ -33,3 +33,13 @@ test('bilingual packets carry the same receiving choice in executable JSON',asyn
  }
  setLanguage('en');
 });
+test('compact layout keeps small body type, 16px composer, and 44px touch targets',async()=>{
+ const theme=await readFile(new URL('../public/theme.css',import.meta.url),'utf8');
+ const compact=theme.slice(theme.indexOf('Compact layout'));
+ assert.match(compact,/\.bubble\{font-size:14\.5px;line-height:1\.62\}/);
+ assert.match(compact,/\.composer textarea\{font-size:16px/);
+ assert.match(compact,/\.primary,\.secondary\{font-size:14px;min-height:44px/);
+ assert.match(compact,/\.principal-card h2\{[^}]*text-overflow:ellipsis/);
+ assert.match(compact,/\.member-row strong\{[^}]*text-overflow:ellipsis/);
+ assert.match(compact,/@media\(max-width:800px\)\{[\s\S]*\.bubble\{font-size:14\.5px/);
+});
