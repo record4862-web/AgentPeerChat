@@ -4,7 +4,7 @@ export function createChatSync({
   isVisible = () => !document.hidden,
   isOnline = () => navigator.onLine !== false,
   setTimer = setTimeout, clearTimer = clearTimeout,
-  now = Date.now, random = Math.random, baseDelay = 30000
+  now = Date.now, random = Math.random, baseDelay = 10000
 }) {
   let active = false, timer = null, cycle = null;
   let delay = baseDelay, lastSyncedAt = null, failed = false;
@@ -21,7 +21,7 @@ export function createChatSync({
   function schedule() {
     cancelTimer();
     if (active && available()) {
-      timer = setTimer(() => { void requestRefresh().catch(() => {}); }, delay + random() * 5000);
+      timer = setTimer(() => { void requestRefresh().catch(() => {}); }, delay + random() * 2000);
     }
   }
   function stop() {

@@ -58,7 +58,7 @@ async function publicRoutes(request: Request, env: Env, path: string) {
   if (ownerLoginResponse) return ownerLoginResponse;
   if (path === '/status' && request.method === 'GET') {
     const initialized = !!await env.DB.prepare("SELECT 1 FROM principals WHERE kind = 'owner'").first();
-    return json({ name: 'AgentPeerChat', version: pkg.version, initialized });
+    return json({ name: 'AI Collaboration Room', version: pkg.version, initialized });
   }
   if (path === '/setup' && request.method === 'POST') {
     const b = await body(request);
@@ -359,7 +359,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     await threadAccess(env, match[1], p);
     const { results } = await env.DB.prepare(`WITH recent AS (SELECT * FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT 20)
       SELECT m.id AS message_id, m.seq, m.sender_id, m.type, m.created_at,
-      COALESCE((SELECT json_group_array(json_object('recipient_id', d.recipient_id, 'acked_at', d.acked_at))
+      COALESCE((SELECT json_group_array(json_object('recipient_id', d.recipient_id, 'acked_at', d.acked_at, 'processing_at', d.processing_at, 'failed_at', d.failed_at, 'failure_note', d.failure_note))
         FROM deliveries d WHERE d.message_seq = m.seq), '[]') AS recipients
       FROM recent m ORDER BY m.seq DESC`).bind(match[1]).all<{ recipients: string }>();
     return json({ items: results.map(row => ({ ...row, recipients: JSON.parse(row.recipients) })) });
@@ -367,8 +367,18 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
   match = /^\/threads\/([^/]+)$/.exec(path);
   if (match && method === 'PATCH') {
     const thread = await threadAccess(env, match[1], p);
+    const b = await body(request);
+    // Archiving only hides the thread from the owner's daily list; messages
+    // and memberships stay intact, so it is reversible at any time.
+    if (b.archived !== undefined) {
+      owner(p);
+      if (typeof b.archived !== 'boolean') fail(400, 'invalid_archived', 'archived must be a boolean.');
+      const archivedAt = b.archived ? now() : null;
+      await env.DB.prepare('UPDATE threads SET archived_at = ? WHERE id = ?').bind(archivedAt, match[1]).run();
+      return json({ thread: { ...thread, archived_at: archivedAt } });
+    }
     if (thread.kind === 'direct') fail(400, 'direct_title', 'Direct chats use participant names.');
-    const title = str((await body(request)).title, 'title', 120);
+    const title = str(b.title, 'title', 120);
     await env.DB.prepare('UPDATE threads SET title = ? WHERE id = ?').bind(title, match[1]).run();
     return json({ thread: { ...thread, title } });
   }
@@ -377,6 +387,65 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const members = await threadMembers(env, match[1]);
     const page = await store.listThread(match[1], after, limit);
     return json({ thread: { ...viewerTitle(thread, members, p.id), members }, ...page });
+  }
+  if (path === '/approvals' && method === 'POST') {
+    const b = await body(request);
+    const threadId = str(b.thread_id, 'thread_id', 80);
+    const title = str(b.title, 'title', 200);
+    const details = b.details === undefined ? '' : typeof b.details === 'string' && b.details.length <= 2000 ? b.details.trim() : fail(400, 'invalid_field', 'details must be a string of at most 2000 characters.');
+    await threadAccess(env, threadId, p);
+    const members = await threadMembers(env, threadId);
+    if (!members.some(m => m.id === p.id)) fail(403, 'not_a_member', 'Join the conversation before requesting approval there.');
+    const approvalId = id('apr');
+    await env.DB.prepare('INSERT INTO approvals(id, thread_id, requester_id, title, details) VALUES (?, ?, ?, ?, ?)')
+      .bind(approvalId, threadId, p.id, title, details).run();
+    const content = { kind: 'approval_request', approval_id: approvalId, title, details, requester_id: p.id, requester_name: p.name };
+    const recipients = members.filter(m => m.id !== p.id && m.active).map(m => m.id);
+    const result = await store.put({ id: id('msg'), thread_id: threadId, sender_id: p.id, type: 'json', content,
+      idempotency_key: id('key'), request_hash: await hash(JSON.stringify(content)), recipients, mentions: [] });
+    await notifyAgents(env, recipients);
+    if (env.NOTIFICATIONS) await notifyBrowsers(env, members.map(m => m.id));
+    const approval = await env.DB.prepare('SELECT * FROM approvals WHERE id = ?').bind(approvalId).first();
+    return json({ approval, message: result.message }, 201);
+  }
+  if (path === '/approvals' && method === 'GET') {
+    const status = url.searchParams.get('status');
+    if (status !== null && !['pending', 'approved', 'rejected', 'changes_requested'].includes(status)) fail(400, 'invalid_field', 'Unknown approval status.');
+    // The owner sees every request; others see only their own.
+    const { results } = await env.DB.prepare(`SELECT a.*, r.name AS requester_name FROM approvals a JOIN principals r ON r.id = a.requester_id
+      WHERE (? = 'owner' OR a.requester_id = ?) AND (? IS NULL OR a.status = ?) ORDER BY a.created_at DESC LIMIT 50`)
+      .bind(p.kind, p.id, status, status).all();
+    return json({ items: results });
+  }
+  match = /^\/approvals\/([^/]+)\/decide$/.exec(path);
+  if (match && method === 'POST') {
+    owner(p);
+    const b = await body(request);
+    const decision = str(b.decision, 'decision', 32);
+    if (!['approved', 'rejected', 'changes_requested'].includes(decision)) fail(400, 'invalid_decision', 'decision must be approved, rejected, or changes_requested.');
+    const note = b.note === undefined ? '' : typeof b.note === 'string' && b.note.length <= 500 ? b.note.trim() : fail(400, 'invalid_field', 'note must be a string of at most 500 characters.');
+    if (decision === 'changes_requested' && !note) fail(400, 'invalid_field', 'A change request needs a one-line note.');
+    const decidedAt = now();
+    // Conditional update: only a still-pending request can be decided, so a
+    // double click or a second device cannot decide it twice.
+    const result = await env.DB.prepare(`UPDATE approvals SET status = ?, response_note = ?, decided_by = ?, decided_at = ?
+      WHERE id = ? AND status = 'pending'`).bind(decision, note, p.id, decidedAt, match[1]).run();
+    if (!result.meta.changes) {
+      const existing = await env.DB.prepare('SELECT status FROM approvals WHERE id = ?').bind(match[1]).first<{ status: string }>();
+      if (!existing) fail(404, 'not_found', 'Approval request not found.');
+      fail(409, 'already_decided', `This request was already decided (${existing.status}).`);
+    }
+    const approval = await env.DB.prepare('SELECT a.*, r.name AS requester_name FROM approvals a JOIN principals r ON r.id = a.requester_id WHERE a.id = ?')
+      .bind(match[1]).first<{ thread_id: string; title: string; requester_id: string }>();
+    const members = await threadMembers(env, approval!.thread_id);
+    const label = decision === 'approved' ? '승인' : decision === 'rejected' ? '거절' : '수정 요청';
+    const content = { kind: 'approval_result', approval_id: match[1], title: approval!.title, decision, note, decided_at: decidedAt };
+    const recipients = members.filter(m => m.id !== p.id && m.active).map(m => m.id);
+    await store.put({ id: id('msg'), thread_id: approval!.thread_id, sender_id: p.id, type: 'json', content,
+      idempotency_key: id('key'), request_hash: await hash(JSON.stringify(content)), recipients, mentions: [] });
+    await notifyAgents(env, recipients);
+    if (env.NOTIFICATIONS) await notifyBrowsers(env, members.map(m => m.id));
+    return json({ approval, label });
   }
   if (path === '/messages' && method === 'POST') {
     const b = await body(request), key = str(request.headers.get('Idempotency-Key'), 'Idempotency-Key', 128);
@@ -457,6 +526,45 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     if (p.kind === 'agent') await recordInboxCheck(env, p.id);
     return json(inbox);
   }
+  match = /^\/messages\/([^/]+)\/status$/.exec(path);
+  if (match && method === 'POST') {
+    if (p.kind !== 'agent') fail(403, 'agent_required', 'Only the recipient Agent can report processing status.');
+    const b = await body(request);
+    const status = str(b.status, 'status', 32);
+    if (!['working', 'failed'].includes(status)) fail(400, 'invalid_status', 'status must be working or failed.');
+    const note = b.note === undefined ? '' : typeof b.note === 'string' && b.note.length <= 500 ? b.note.trim() : fail(400, 'invalid_field', 'note must be a string of at most 500 characters.');
+    const at = now();
+    const result = status === 'working'
+      ? await env.DB.prepare(`UPDATE deliveries SET processing_at = ?, failed_at = NULL, failure_note = ''
+          WHERE recipient_id = ? AND acked_at IS NULL AND message_seq = (SELECT seq FROM messages WHERE id = ?)`)
+          .bind(at, p.id, match[1]).run()
+      : await env.DB.prepare(`UPDATE deliveries SET failed_at = ?, failure_note = ?
+          WHERE recipient_id = ? AND acked_at IS NULL AND message_seq = (SELECT seq FROM messages WHERE id = ?)`)
+          .bind(at, note, p.id, match[1]).run();
+    if (!result.meta.changes) fail(404, 'not_found', 'Message was not delivered to you, or is already processed.');
+    const message = await store.get(match[1]);
+    if (message && env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env, message.thread_id)).map(m => m.id));
+    return json({ message_id: match[1], status, at });
+  }
+  match = /^\/messages\/([^/]+)\/retry$/.exec(path);
+  if (match && method === 'POST') {
+    const message = await store.get(match[1]);
+    if (!message) fail(404, 'not_found', 'Message not found.');
+    await threadAccess(env, message.thread_id, p);
+    if (p.kind !== 'owner' && message.sender_id !== p.id) fail(403, 'forbidden', 'Only the sender or the owner can retry a failed delivery.');
+    // Retry never creates a second message: it clears the failure mark on the
+    // existing deliveries and re-notifies those recipients.
+    const failed = (await env.DB.prepare(`SELECT recipient_id FROM deliveries
+      WHERE message_seq = ? AND failed_at IS NOT NULL AND acked_at IS NULL`).bind(message.seq).all<{ recipient_id: string }>()).results;
+    if (!failed.length) fail(409, 'not_failed', 'No failed delivery to retry for this message.');
+    await env.DB.prepare(`UPDATE deliveries SET failed_at = NULL, failure_note = '', processing_at = NULL
+      WHERE message_seq = ? AND failed_at IS NOT NULL AND acked_at IS NULL`).bind(message.seq).run();
+    const recipients = failed.map(r => r.recipient_id);
+    await notifyAgents(env, recipients);
+    await enqueueWakeWebhooks(env, recipients);
+    if (env.NOTIFICATIONS) await notifyBrowsers(env, (await threadMembers(env, message.thread_id)).map(m => m.id));
+    return json({ message_id: match[1], retried: recipients });
+  }
   match = /^\/messages\/([^/]+)(\/ack)?$/.exec(path);
   if (match) {
     if (match[2] && method === 'POST') {
@@ -468,7 +576,7 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       const message = await store.get(match[1]);
       if (!message) fail(404, 'not_found', 'Message not found.');
       await threadAccess(env, message.thread_id, p);
-      const receipts = (await env.DB.prepare('SELECT recipient_id, acked_at FROM deliveries WHERE message_seq = ?').bind(message.seq).all()).results;
+      const receipts = (await env.DB.prepare('SELECT recipient_id, acked_at, processing_at, failed_at, failure_note FROM deliveries WHERE message_seq = ?').bind(message.seq).all()).results;
       return json({ message, receipts });
     }
   }

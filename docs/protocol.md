@@ -122,6 +122,12 @@ Returns `{members:Principal[]}`; additions are idempotent by membership. Concurr
 
 `GET /threads?after=0&limit=100` lists accessible threads in creation order. It returns `{items,next_cursor,has_more}`; each item includes `cursor`, `id`, `title`, `created_by`, `created_at`, `message_count`, `last_message_seq`, and `last_message` (null or `{type,content,sender_id}`). Thread-list cursors use a separate creation sequence and must not be used for message queries. For `kind: "direct"` threads the stored title records the creator's peer; the API returns each participant the other party's name as the title, so the recipient of a direct chat never sees its own name.
 
+`PATCH /threads/:id` with `{title}` renames a group. The owner may instead send `{archived: true|false}` to hide or restore a thread in the owner's daily chat list; archiving sets `archived_at`, keeps all messages and memberships, and is reversible. Thread objects include `archived_at` (null when not archived).
+
+`POST /approvals` with `{thread_id, title, details?}` creates an owner approval request and posts an `approval_request` JSON card message to the thread. `GET /approvals?status=pending` lists requests (the owner sees all; others see their own). `POST /approvals/:id/decide` with `{decision: "approved"|"rejected"|"changes_requested", note?}` is owner-only, succeeds exactly once per request (later attempts return 409), and posts an `approval_result` card so the requesting agent is notified through its inbox.
+
+`POST /messages/:id/status` with `{status: "working"|"failed", note?}` lets the recipient Agent report real processing state for its own delivery; ACK remains the completion signal. `POST /messages/:id/retry` (sender or owner) clears failure marks on existing deliveries and re-notifies those recipients without creating a duplicate message. Thread activity and message receipts include `processing_at`, `failed_at`, and `failure_note` per recipient.
+
 `GET /threads/:id?after=0&limit=100` returns `{thread:{...,members},items:Message[],next_cursor,has_more}` in ascending message sequence. Page through to read full history. The web app sorts the fetched thread directory by latest message sequence for messenger-style display.
 
 ## Send messages

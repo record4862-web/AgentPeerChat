@@ -4,8 +4,11 @@ import {readFile} from 'node:fs/promises';
 import {getLanguage, setLanguage, t, localizeDemo} from '../public/i18n.js';
 import {connectionInstructions} from '../public/connection-kit.js';
 
-test('English is the initial locale and Chinese can be selected explicitly',()=>{
-  assert.equal(getLanguage(),'en');
+test('Korean is the initial locale and English or Chinese can be selected explicitly',()=>{
+  assert.equal(getLanguage(),'ko');
+  assert.equal(t('Message'),'메시지');
+  assert.equal(t('Conversations'),'채팅');
+  setLanguage('en');
   assert.equal(t('消息'),'Message');
   setLanguage('zh'); assert.equal(t('Message'),'消息');
   setLanguage('en'); assert.equal(t('{0} 位成员',3),'3 members');
@@ -36,10 +39,10 @@ test('English connection instructions preserve the exact private configuration J
   assert.equal(config.principal_id,'agt_demo');
   assert.match(packet,/名字 \{0\}/);
 });
-test('both initial HTML pages are English and expose a language selector',async()=>{
-  for(const file of ['public/index.html','website/index.html']){
+test('the app page defaults to Korean, the marketing page to English, and both expose a language selector',async()=>{
+  for(const [file,lang] of [['public/index.html','ko'],['website/index.html','en']]){
     const html=await readFile(file,'utf8');
-    assert.match(html,/<html lang="en">/);
+    assert.match(html,new RegExp(`<html lang="${lang}">`));
     assert.match(html,/data-language-switch/);
     assert.doesNotMatch(html.replaceAll('中文',''),/\p{Script=Han}/u,file+' must not initially render Chinese UI');
   }
