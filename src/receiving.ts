@@ -53,11 +53,16 @@ export async function receivingStatus(env: Env) {
   return { items, observed_at: new Date().toISOString(), check_resolution_seconds: 30 };
 }
 
-// A small presence view for IM chrome; no delivery counts, bodies or credentials.
+// A small presence view for IM chrome; working/failed delivery counts only,
+// no bodies or credentials. The counts are the work board's real signals.
 export async function agentPresence(env: Env) {
-  const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at
+  const {results}=await env.DB.prepare(`SELECT p.id, p.active, a.last_checked_at,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL
+        AND d.processing_at IS NOT NULL AND d.failed_at IS NULL) AS working_count,
+      (SELECT COUNT(*) FROM deliveries d WHERE d.recipient_id=p.id AND d.acked_at IS NULL
+        AND d.failed_at IS NOT NULL) AS failed_count
     FROM principals p LEFT JOIN agent_receiving_activity a ON a.principal_id=p.id
-    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).all<{id:string;active:number;last_checked_at:string|null}>();
+    WHERE p.kind='agent' ORDER BY p.created_at, p.id LIMIT 200`).all<{id:string;active:number;last_checked_at:string|null;working_count:number;failed_count:number}>();
   const items=results.map(p=>({...p,notification:emptyStatus(!p.active?'disabled':env.NOTIFICATIONS?'unknown':'unsupported')}));
   await observeNotifications(env,items);
   return {items,observed_at:new Date().toISOString()};

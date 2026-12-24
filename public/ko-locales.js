@@ -6,6 +6,7 @@ export const koreanTranslations = {
   'Decide: {0}': '결정 필요: {0}',
   'Work board': '작업 현황판',
   'Approval inbox': '승인함',
+  'Approval details could not be verified.': '승인 내용을 확인할 수 없어요.',
   'Pending {0}': '대기 {0}건',
   'No pending approvals.': '대기 중인 승인이 없어요.',
   'Decided approvals {0}': '처리된 승인 {0}건',

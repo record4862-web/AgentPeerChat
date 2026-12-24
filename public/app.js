@@ -63,7 +63,7 @@ async function allPages(path, initial = '0') {
 }
 
 async function refreshApprovals() {
-  if (state.me?.kind !== 'owner') return;
+  if (!state.me) return;
   try {
     const result = await api('/approvals');
     state.approvals = new Map(result.items.map(item => [item.id, item]));
@@ -84,7 +84,7 @@ function renderApprovalInbox() {
   for (const item of pending) {
     const row = el('button', 'approval-inbox-item'); row.type = 'button';
     row.append(el('strong', '', item.title), el('small', '', t('Requested by {0}', item.requester_name ?? humanName(item.requester_id))));
-    row.addEventListener('click', async () => { state.dismissedApprovals.delete(item.id); await selectThread(item.thread_id); showApprovalPopup(); });
+    row.addEventListener('click', async () => { state.dismissedApprovals.delete(item.id); await selectThread(item.thread_id); showApprovalPopup(item.id); });
     box.append(row);
   }
   if (!pending.length) box.append(el('p', 'fine', t('No pending approvals.')));
@@ -109,7 +109,10 @@ function renderWorkBoard() {
     const row = el('div', 'work-board-row');
     const status = person.kind === 'agent' ? t(presenceFor(person).label) : t(person.kind === 'owner' ? 'Owner' : 'Member');
     const mine = pending.filter(item => item.requester_id === person.id);
+    const signal = state.presence.get(person.id);
     const next = person.kind === 'owner' && pending.length ? t('Decide: {0}', pending[0].title)
+      : signal?.failed_count ? `${t('Failed')} ${signal.failed_count}`
+      : signal?.working_count ? `${t('Working')} ${signal.working_count}`
       : mine.length ? t('Waiting for approval: {0}', mine[0].title) : t('Standing by');
     row.append(el('strong', '', person.name), el('span', '', status), el('small', '', next));
     box.append(row);
@@ -148,40 +151,49 @@ function approvalButtons(id, noteInput) {
   return row;
 }
 function approvalCard(content) {
-  const known = state.approvals.get(content.approval_id);
-  if (known && known.status !== 'pending') {
+  // The card renders the server approval record only, never message content:
+  // message copy is sender-controlled and could show one title while the
+  // buttons decide a different request.
+  const approval = state.approvals.get(content.approval_id);
+  if (!approval) {
+    const card = el('div', 'approval-card');
+    card.append(el('span', 'approval-status', t('Pending approval')));
+    card.append(el('p', 'fine', t('Approval details could not be verified.')));
+    return card;
+  }
+  if (approval.status !== 'pending') {
     const card = el('details', 'approval-card approval-card-decided');
-    const summary = el('summary', '', `${approvalStatusLabel(known.status)} · ${content.title ?? ''}`);
-    card.append(summary);
-    if (content.details) card.append(el('p', '', content.details));
+    card.append(el('summary', '', `${approvalStatusLabel(approval.status)} · ${approval.title}`));
+    if (approval.details) card.append(el('p', '', approval.details));
     return card;
   }
   const card = el('div', 'approval-card');
-  const approval = state.approvals.get(content.approval_id);
-  const status = approval?.status ?? 'pending';
-  card.append(el('span', 'approval-status', approvalStatusLabel(status)));
-  card.append(el('h3', '', content.title ?? ''));
-  if (content.details) card.append(el('p', '', content.details));
-  card.append(el('p', 'fine', t('Requested by {0}', content.requester_name ?? humanName(content.requester_id))));
-  if (approval?.response_note) card.append(el('p', '', approval.response_note));
-  if (state.me?.kind === 'owner' && status === 'pending') {
+  card.append(el('span', 'approval-status', approvalStatusLabel(approval.status)));
+  card.append(el('h3', '', approval.title));
+  if (approval.details) card.append(el('p', '', approval.details));
+  card.append(el('p', 'fine', t('Requested by {0}', approval.requester_name ?? humanName(approval.requester_id))));
+  if (approval.response_note) card.append(el('p', '', approval.response_note));
+  if (state.me?.kind === 'owner') {
     const note = el('input'); note.type = 'text'; note.maxLength = 500; note.placeholder = t('One-line change request');
-    card.append(note, approvalButtons(content.approval_id, note));
+    card.append(note, approvalButtons(approval.id, note));
   }
   return card;
 }
 function approvalResultCard(content) {
+  const approval = state.approvals.get(content.approval_id);
   const card = el('details', 'approval-card approval-card-decided');
-  card.append(el('summary', '', `${approvalStatusLabel(content.decision)} · ${content.title ?? ''}`));
-  card.append(el('span', 'approval-status', approvalStatusLabel(content.decision)));
-  card.append(el('h3', '', content.title ?? ''));
+  card.append(el('summary', '', approval ? `${approvalStatusLabel(approval.status)} · ${approval.title}` : approvalStatusLabel(content.decision)));
+  card.append(el('span', 'approval-status', approvalStatusLabel(approval?.status ?? content.decision)));
+  if (approval) card.append(el('h3', '', approval.title));
   if (content.note) card.append(el('p', '', content.note));
   if (content.decided_at) card.append(el('p', 'fine', new Date(content.decided_at).toLocaleString(getLocale())));
   return card;
 }
-function showApprovalPopup() {
+function showApprovalPopup(approvalId) {
   if (state.me?.kind !== 'owner' || !$('#approval-dialog') || $('#approval-dialog').open || $('#modal').open) return;
-  const pending = [...state.approvals.values()].find(item => item.status === 'pending' && !state.dismissedApprovals.has(item.id));
+  const pending = approvalId
+    ? [...state.approvals.values()].find(item => item.id === approvalId && item.status === 'pending')
+    : [...state.approvals.values()].find(item => item.status === 'pending' && !state.dismissedApprovals.has(item.id));
   if (!pending) return;
   state.approvalPopupId = pending.id;
   $('#approval-title').textContent = pending.title;

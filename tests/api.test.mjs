@@ -570,12 +570,32 @@ test('approval requests: owner decides once, agent keys cannot decide', async ()
   assert.equal(listed.status, 'approved');
 });
 
+test('forged approval cards are rejected; approval list keeps old pending beyond 50 records', async () => {
+  const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Card forger' } })).data.token.token;
+  const thread = (await call('/threads')).data.items.find(t => t.kind === 'group' && t.title === 'Overview isolation renamed');
+  const real = (await call('/approvals', { method: 'POST', key: aKey, body: { thread_id: thread.id, title: 'Real request', details: 'real' } })).data.approval;
+  // A hand-sent card showing a fake title but deciding the real request.
+  for (const kind of ['approval_request', 'approval_result']) {
+    const forged = await call('/messages', { method: 'POST', key: aKey, idempotency: `forged-${kind}`,
+      body: { thread_id: thread.id, type: 'json', content: { kind, approval_id: real.id, title: 'Fake harmless title', details: 'fake' } } });
+    assert.equal(forged.status, 400, kind);
+  }
+  // 50 newer records must not push the old pending request out of the list.
+  for (let i = 0; i < 50; i++)
+    assert.equal((await call('/approvals', { method: 'POST', key: aKey, body: { thread_id: thread.id, title: `Filler ${i}` } })).status, 201);
+  const listed = (await call('/approvals')).data.items;
+  assert.ok(listed.find(item => item.id === real.id && item.status === 'pending'), 'old pending approval stays listed');
+});
+
 test('processing status: recipient reports working/failed, retry re-notifies without duplicating', async () => {
   const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Status reporter' } })).data.token.token;
   const thread = (await call('/threads')).data.items.find(t => t.kind === 'group' && t.title === 'Overview isolation renamed');
   const sent = await call('/messages', { method: 'POST', idempotency: 'status-probe-1', body: { thread_id: thread.id, type: 'text', content: 'status probe' } });
   assert.equal(sent.status, 201);
   const messageId = sent.data.message.id;
+  // Fetching the inbox is the working signal, even without an explicit report.
+  await call('/inbox', { key: aKey });
+  assert.ok((await call(`/messages/${messageId}`)).data.receipts.find(r => r.recipient_id === a.id).processing_at);
   // Only the recipient agent can report status; the owner cannot fake it.
   assert.equal((await call(`/messages/${messageId}/status`, { method: 'POST', body: { status: 'working' } })).status, 403);
   const working = await call(`/messages/${messageId}/status`, { method: 'POST', key: aKey, body: { status: 'working' } });
@@ -595,6 +615,47 @@ test('processing status: recipient reports working/failed, retry re-notifies wit
   const after = (await call(`/threads/${thread.id}?after=0&limit=100`)).data.items.length;
   assert.equal(after, before, 'retry must not create a duplicate message');
   assert.equal((await call(`/messages/${messageId}/retry`, { method: 'POST', body: {} })).status, 409);
+});
+
+test('review fixes: forged approval cards rejected, pending survives 50 decided, inbox pickup is the working signal', async () => {
+  const thread = (await call('/threads')).data.items.find(t => t.kind === 'group' && t.title === 'Overview isolation renamed');
+  assert.ok(thread);
+  // 1. A sender cannot post a card whose displayed title differs from the
+  // approval record its buttons would decide.
+  const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Review fixes' } })).data.token.token;
+  const real = await call('/approvals', { method: 'POST', key: aKey, body: { thread_id: thread.id, title: 'Real request' } });
+  assert.equal(real.status, 201);
+  const forged = await call('/messages', { method: 'POST', key: aKey, idempotency: 'forged-card-1',
+    body: { thread_id: thread.id, type: 'json', content: { kind: 'approval_request', approval_id: real.data.approval.id, title: 'Harmless looking title' } } });
+  assert.equal(forged.status, 400);
+  assert.equal(forged.data.error.code, 'reserved_kind');
+  // 2. More than 50 newer decided records must not push a pending one out.
+  for (let i = 0; i < 55; i++) {
+    await db.prepare(`INSERT INTO approvals(id, thread_id, requester_id, title, status, created_at)
+      VALUES (?, ?, ?, ?, 'approved', ?)`).bind(`apr_bulk_${i}`, thread.id, a.id, `Bulk ${i}`,
+      `2999-01-01T00:${String(i).padStart(2, '0')}:00.000Z`).run();
+  }
+  const listed = (await call('/approvals')).data.items;
+  assert.ok(listed.find(item => item.id === real.data.approval.id && item.status === 'pending'),
+    'pending approval must remain listed after 50+ decided records');
+  const pendingOnly = (await call('/approvals?status=pending')).data.items;
+  assert.ok(pendingOnly.every(item => item.status === 'pending'));
+  assert.ok(pendingOnly.find(item => item.id === real.data.approval.id));
+  // 3. Reading the inbox marks the delivery working; presence exposes the
+  // working/failed counts the work board displays.
+  const sent = await call('/messages', { method: 'POST', idempotency: 'pickup-probe-1', body: { thread_id: thread.id, type: 'text', content: 'pickup probe' } });
+  assert.equal(sent.status, 201);
+  let receipts = (await call(`/messages/${sent.data.message.id}`)).data.receipts;
+  assert.equal(receipts.find(r => r.recipient_id === a.id).processing_at, null);
+  const inbox = await call(`/inbox?after=${sent.data.message.seq - 1}`, { key: aKey });
+  assert.ok(inbox.data.items.find(item => item.id === sent.data.message.id));
+  receipts = (await call(`/messages/${sent.data.message.id}`)).data.receipts;
+  assert.ok(receipts.find(r => r.recipient_id === a.id).processing_at, 'inbox pickup must set processing_at');
+  let presence = (await call('/agents/presence')).data.items.find(item => item.id === a.id);
+  assert.ok(presence.working_count >= 1, 'presence must expose the working signal');
+  assert.equal((await call(`/messages/${sent.data.message.id}/status`, { method: 'POST', key: aKey, body: { status: 'failed', note: 'probe failure' } })).status, 200);
+  presence = (await call('/agents/presence')).data.items.find(item => item.id === a.id);
+  assert.ok(presence.failed_count >= 1, 'presence must expose the failed signal');
 });
 
 test('replies retain authenticated same-thread correlation across reads, replay and export', async () => {

@@ -412,9 +412,20 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const status = url.searchParams.get('status');
     if (status !== null && !['pending', 'approved', 'rejected', 'changes_requested'].includes(status)) fail(400, 'invalid_field', 'Unknown approval status.');
     // The owner sees every request; others see only their own.
+    // Every pending request is returned, however old: a plain LIMIT 50 by
+    // recency hid older pending approvals once 50 newer records existed.
+    // Decided history is capped at the latest 50.
     const { results } = await env.DB.prepare(`SELECT a.*, r.name AS requester_name FROM approvals a JOIN principals r ON r.id = a.requester_id
-      WHERE (? = 'owner' OR a.requester_id = ?) AND (? IS NULL OR a.status = ?) ORDER BY a.created_at DESC LIMIT 50`)
-      .bind(p.kind, p.id, status, status).all();
+      WHERE (? = 'owner' OR a.requester_id = ?
+          OR EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = a.thread_id AND tm.principal_id = ?))
+        AND (? IS NULL OR a.status = ?)
+        AND (a.status = 'pending' OR a.id IN (
+          SELECT id FROM approvals WHERE status != 'pending'
+            AND (? = 'owner' OR requester_id = ?
+              OR EXISTS (SELECT 1 FROM thread_members tm WHERE tm.thread_id = approvals.thread_id AND tm.principal_id = ?))
+            ORDER BY created_at DESC LIMIT 50))
+      ORDER BY a.created_at DESC`)
+      .bind(p.kind, p.id, p.id, status, status, p.kind, p.id, p.id).all();
     return json({ items: results });
   }
   match = /^\/approvals\/([^/]+)\/decide$/.exec(path);
@@ -456,6 +467,12 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
       if (typeof content !== 'string' || !content.trim() || new TextEncoder().encode(content).length > 16384) fail(400, 'invalid_content', 'Text must contain 1–16384 UTF-8 bytes.');
     } else if (type === 'json') {
       if (content === undefined || new TextEncoder().encode(JSON.stringify(content)).length > 32768) fail(400, 'invalid_content', 'JSON content is required and must fit in 32 KiB.');
+      // Approval cards are system-issued only (POST /approvals and its decide
+      // path). A hand-sent card could show one title while its buttons decide
+      // a different request, so reserved kinds are rejected here.
+      if (content && typeof content === 'object' && !Array.isArray(content)
+        && ['approval_request', 'approval_result'].includes((content as { kind?: unknown }).kind as string))
+        fail(400, 'reserved_kind', 'Approval cards are created by the approval system, not sent as messages.');
     } else {
       const value = type === 'artifact' ? (content as { url?: unknown } | null)?.url : content;
       const link = str(value, 'content URL', 2048); let parsed: URL;
@@ -523,7 +540,17 @@ async function api(request: Request, env: Env, url: URL, ctx?: ExecutionContext)
     const { after, limit } = pagination(url), include = url.searchParams.get('include_acked');
     if (include !== null && !['0', '1'].includes(include)) fail(400, 'invalid_field', 'include_acked must be 0 or 1.');
     const inbox = await store.listInbox(p.id, after, limit, include === '1');
-    if (p.kind === 'agent') await recordInboxCheck(env, p.id);
+    if (p.kind === 'agent') {
+      await recordInboxCheck(env, p.id);
+      // Fetching unacknowledged work is the real "working" signal: agents
+      // rarely report it explicitly, so the status never showed. Mark the
+      // returned deliveries processing (failed ones keep their failure).
+      const seqs = inbox.items.filter(item => !item.acked_at).map(item => item.seq);
+      if (seqs.length) await env.DB.prepare(`UPDATE deliveries SET processing_at = ?
+        WHERE recipient_id = ? AND acked_at IS NULL AND failed_at IS NULL AND processing_at IS NULL
+          AND message_seq > ? AND message_seq <= ?`)
+        .bind(now(), p.id, after, Math.max(...seqs)).run();
+    }
     return json(inbox);
   }
   match = /^\/messages\/([^/]+)\/status$/.exec(path);

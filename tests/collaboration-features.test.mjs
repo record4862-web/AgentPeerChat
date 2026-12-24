@@ -37,9 +37,31 @@ test('unread divider is placed before the first unread message', () => {
   assert.match(app, /el\('div', 'unread-divider'\)/);
 });
 
+test('approval cards render from the server record, never message content', () => {
+  assert.match(app, /const approval = state\.approvals\.get\(content\.approval_id\)/);
+  assert.match(app, /card\.append\(el\('h3', '', approval\.title\)\)/);
+  assert.match(app, /approvalButtons\(approval\.id, note\)/);
+  assert.doesNotMatch(app, /content\.title/);
+  assert.match(app, /Approval details could not be verified/);
+});
+
+test('approval inbox click opens exactly the clicked request', () => {
+  assert.match(app, /showApprovalPopup\(item\.id\)/);
+  assert.match(app, /function showApprovalPopup\(approvalId\)/);
+  assert.match(app, /item\.id === approvalId && item\.status === 'pending'/);
+});
+
+test('work board shows real working/failed delivery signals', () => {
+  assert.match(app, /signal\?\.failed_count/);
+  assert.match(app, /signal\?\.working_count/);
+  assert.match(app, /t\('Failed'\)/);
+  assert.match(app, /t\('Working'\)/);
+});
+
 test('long messages collapse with an expand toggle', () => {
   assert.match(app, /message\.content\.length > 600 \|\| message\.content\.split\('\\n'\)\.length > 8/);
   assert.match(app, /bubble-collapsed/);
   assert.match(app, /message-expand/);
   assert.match(app, /aria-expanded/);
 });
+
