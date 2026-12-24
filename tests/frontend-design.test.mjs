@@ -14,7 +14,7 @@ test('app keeps original branding, simple IM navigation, and honest processing r
  assert.equal(icon,siteIcon);assert.match(icon,/viewBox="0 0 64 64"/);
  assert.match(site,/Example conversation/);
  assert.doesNotMatch(html,/conversation-graph|identity-perspective|Synthetic example/);
- assert.match(app,/processed after the recipient acknowledges/);assert.match(app,/counts\?\.processed===counts\?\.total/);
+ assert.match(app,/processed after the recipient acknowledges/);assert.match(app,/counts\.processed===counts\.total/);
  assert.doesNotMatch(app,/receipt-button', '✓'/);
  assert.match(html,/aria-busy="false"/);assert.match(html,/aria-labelledby="modal-title"/);
 });

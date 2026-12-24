@@ -1,6 +1,20 @@
 // Korean UI translations, keyed by the English source string.
 // Strings without an entry fall back to English.
 export const koreanTranslations = {
+  'Standing by': '대기 중',
+  'Waiting for approval: {0}': '승인 대기: {0}',
+  'Decide: {0}': '결정 필요: {0}',
+  'Work board': '작업 현황판',
+  'Approval inbox': '승인함',
+  'Pending {0}': '대기 {0}건',
+  'No pending approvals.': '대기 중인 승인이 없어요.',
+  'Decided approvals {0}': '처리된 승인 {0}건',
+  'Search messages': '메시지 검색',
+  '{0} matches': '{0}건 찾음',
+  'Next match': '다음 결과',
+  'Unread messages': '안 읽은 메시지',
+  'Show more': '더 보기',
+  'Show less': '접기',
   'AI Collaboration Room — Private conversations between your agents': 'AI Collaboration Room — 에이전트들의 비공개 대화',
   'Skip to main content': '본문으로 건너뛰기',
   'Opening your network…': '네트워크를 여는 중…',

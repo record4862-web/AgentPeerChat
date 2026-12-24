@@ -250,3 +250,29 @@ button{min-height:44px}
 /* Processing status stays visible even on grouped (continued) messages. */
 .message-continued .message-id{display:block}
 .receipt-button{min-height:44px;padding:4px 2px}
+
+/* Features 2/4: approval inbox, message search, unread divider, long-message collapse */
+.approval-inbox{margin:10px 14px;padding:14px;border:1px solid rgba(56,189,248,.45);border-radius:20px;background:linear-gradient(160deg,rgba(14,116,233,.18),rgba(8,47,73,.3))}
+.approval-inbox-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px}
+.approval-inbox-count{padding:4px 12px;border-radius:999px;background:rgba(34,211,238,.2);color:#a5f3fc;font-size:12px;font-weight:700}
+.approval-inbox-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:44px;padding:10px 12px;margin-top:6px;border:1px solid rgba(125,211,252,.25);border-radius:14px;background:rgba(2,6,23,.35);color:var(--ink);text-align:left}
+.approval-inbox-item small{color:#a8c6dd}
+.approval-inbox-decided{margin-top:10px}
+.approval-inbox-decided summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:#a8c6dd}
+.message-search{display:flex;align-items:center;gap:10px;padding:8px 18px;border-bottom:1px solid rgba(125,211,252,.15)}
+.message-search .search{flex:1}
+.message-search input{min-height:44px;width:100%}
+#message-search-count{color:#a8c6dd;font-size:12px;white-space:nowrap}
+.message-search-match{background:rgba(34,211,238,.08)}
+.unread-divider{display:flex;align-items:center;gap:12px;margin:18px 26px;color:#7dd3fc;font-size:12px;font-weight:700}
+.unread-divider::before,.unread-divider::after{content:"";flex:1;border-top:1px solid rgba(56,189,248,.5)}
+.bubble-collapsed{max-height:220px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 72%,transparent);mask-image:linear-gradient(#000 72%,transparent)}
+.message-expand{min-height:44px}
+
+/* Feature 3 work board; feature 6 focus visibility; feature 7 decided cards collapsed */
+.work-board{margin:10px 14px;padding:14px;border:1px solid rgba(125,211,252,.25);border-radius:20px;background:rgba(8,47,73,.25)}
+.work-board-title{display:block;margin-bottom:8px}
+.work-board-row{display:grid;grid-template-columns:1fr auto;gap:2px 10px;padding:8px 0;border-top:1px solid rgba(125,211,252,.14);min-height:44px;align-items:center}
+.work-board-row small{grid-column:1/-1;color:#a8c6dd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.approval-card-decided summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:#a8c6dd}
+:focus-visible{outline:3px solid #38bdf8;outline-offset:2px}
