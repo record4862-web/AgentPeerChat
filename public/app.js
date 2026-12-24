@@ -13,7 +13,7 @@ import { createReceivingPage } from './receiving-status.js';
 initLanguage();
 const $ = selector => document.querySelector(selector);
 const appBase = document.querySelector('meta[name="agentpeerchat-base"]')?.content ?? document.querySelector('meta[name="agentgram-base"]')?.content ?? '';
-const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0 };
+const state = { me: null, principals: [], threads: [], selected: null, messages: [], members: [], cursor: '0', view: 'conversations', authMode: 'login', modalAction: null, secretOpen: false, inspector: false, chatFilter: 'all', currentThread: null, inviteCode: null, pendingThread: null, pendingWakeAgent: null, wakeNavigation: 0, receiptCounts: new Map(), receivingCheckedAt: 0, presence: new Map(), presenceAt: 0, presenceAttempt: 0, approvals: new Map(), dismissedApprovals: new Set(), approvalPopupId: null, expandedMessages: new Set(), unreadAtOpen: 0, searchIndex: -1 };
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const avatarColors = ['#a45767', '#547767', '#526c9c', '#7861a0', '#916c43', '#477e85'];
 function colorAvatar(node, name) { node.style.background = avatarColors[Array.from(name).reduce((n, c) => n + c.codePointAt(0), 0) % avatarColors.length]; }
@@ -29,6 +29,23 @@ const composer=createComposer({input:$('#message-text'),form:$('#compose-form'),
 $('#jump-latest').addEventListener('click',()=>{const list=$('#message-list');list.scrollTop=list.scrollHeight;$('#jump-latest').hidden=true;});
 $('#message-list').addEventListener('scroll',()=>{const list=$('#message-list');if(list.scrollHeight-list.scrollTop-list.clientHeight<100)$('#jump-latest').hidden=true;});
 $('#show-archived').addEventListener('change',renderThreads);
+function updateMessageSearch() {
+  const query = $('#message-search').value.trim().toLowerCase();
+  const matches = query ? state.messages.filter(m => typeof m.content === 'string' && m.content.toLowerCase().includes(query)) : [];
+  $('#message-search-count').textContent = query ? t('{0} matches', matches.length) : '';
+  $('#message-search-next').hidden = !matches.length;
+  $('#message-search-next').textContent = t('Next match');
+  return matches;
+}
+$('#message-search')?.addEventListener('input', () => { state.searchIndex = -1; renderMessages(); updateMessageSearch(); });
+$('#message-search')?.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); $('#message-search-next').click(); } });
+$('#message-search-next')?.addEventListener('click', () => {
+  const matches = updateMessageSearch(); if (!matches.length) return;
+  state.searchIndex = (state.searchIndex + 1) % matches.length;
+  const target = document.querySelector(`[data-message-id="${matches[state.searchIndex].id}"]`);
+  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target?.classList.add('message-highlight'); setTimeout(() => target?.classList.remove('message-highlight'), 1400);
+});
 
 function toast(message) { $('#toast').textContent = message; $('#toast').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#toast').hidden = true; }, 4500); }
 async function api(path, options = {}) {
@@ -44,6 +61,157 @@ async function allPages(path, initial = '0') {
   do { last = await api(`${path}${path.includes('?') ? '&' : '?'}after=${cursor}&limit=100`); items.push(...last.items); cursor = last.next_cursor; } while (last.has_more);
   return { items, next_cursor: cursor, last };
 }
+
+async function refreshApprovals() {
+  if (state.me?.kind !== 'owner') return;
+  try {
+    const result = await api('/approvals');
+    state.approvals = new Map(result.items.map(item => [item.id, item]));
+  } catch { /* approvals are additive; chat keeps working without them */ }
+  renderApprovalInbox();
+}
+function renderApprovalInbox() {
+  const box = $('#approval-inbox'); if (!box) return;
+  const items = [...state.approvals.values()];
+  const pending = items.filter(item => item.status === 'pending');
+  const decided = items.filter(item => item.status !== 'pending');
+  box.hidden = state.me?.kind !== 'owner' || !items.length;
+  box.replaceChildren();
+  if (box.hidden) return;
+  const heading = el('div', 'approval-inbox-heading');
+  heading.append(el('strong', '', t('Approval inbox')), el('span', 'approval-inbox-count', t('Pending {0}', pending.length)));
+  box.append(heading);
+  for (const item of pending) {
+    const row = el('button', 'approval-inbox-item'); row.type = 'button';
+    row.append(el('strong', '', item.title), el('small', '', t('Requested by {0}', item.requester_name ?? humanName(item.requester_id))));
+    row.addEventListener('click', async () => { state.dismissedApprovals.delete(item.id); await selectThread(item.thread_id); showApprovalPopup(); });
+    box.append(row);
+  }
+  if (!pending.length) box.append(el('p', 'fine', t('No pending approvals.')));
+  if (decided.length) {
+    const details = el('details', 'approval-inbox-decided');
+    details.append(el('summary', '', t('Decided approvals {0}', decided.length)));
+    for (const item of decided) {
+      const row = el('div', 'approval-inbox-item decided');
+      row.append(el('strong', '', item.title), el('small', '', approvalStatusLabel(item.status)));
+      details.append(row);
+    }
+    box.append(details);
+  }
+}
+function renderWorkBoard() {
+  const box = $('#work-board'); if (!box || !state.me) return;
+  const people = state.principals.filter(person => person.active !== 0 && person.active !== false);
+  box.hidden = !people.length; box.replaceChildren(); if (box.hidden) return;
+  box.append(el('strong', 'work-board-title', t('Work board')));
+  const pending = [...state.approvals.values()].filter(item => item.status === 'pending');
+  for (const person of people) {
+    const row = el('div', 'work-board-row');
+    const status = person.kind === 'agent' ? t(presenceFor(person).label) : t(person.kind === 'owner' ? 'Owner' : 'Member');
+    const mine = pending.filter(item => item.requester_id === person.id);
+    const next = person.kind === 'owner' && pending.length ? t('Decide: {0}', pending[0].title)
+      : mine.length ? t('Waiting for approval: {0}', mine[0].title) : t('Standing by');
+    row.append(el('strong', '', person.name), el('span', '', status), el('small', '', next));
+    box.append(row);
+  }
+}
+function approvalStatusLabel(status) {
+  return t(status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'changes_requested' ? 'Changes requested' : 'Pending approval');
+}
+async function decideApproval(id, decision, note, buttons) {
+  buttons?.forEach(button => { button.disabled = true; });
+  try {
+    const result = await api(`/approvals/${id}/decide`, { method: 'POST', data: { decision, note } });
+    state.approvals.set(id, result.approval);
+    if ($('#approval-dialog')?.open) $('#approval-dialog').close();
+    state.approvalPopupId = null;
+    toast(t(decision === 'approved' ? 'Approval recorded.' : decision === 'rejected' ? 'Rejection recorded.' : 'Change request recorded.'));
+    await refresh();
+  } catch (error) {
+    const target = $('#approval-dialog')?.open ? $('#approval-error') : null;
+    if (target) target.textContent = error.message; else toast(error.message);
+    buttons?.forEach(button => { button.disabled = false; });
+    await refreshApprovals(); renderMessages();
+  }
+}
+function approvalButtons(id, noteInput) {
+  const row = el('div', 'approval-actions');
+  for (const [decision, label, cls] of [['approved', 'Approve', 'primary'], ['rejected', 'Reject', 'secondary'], ['changes_requested', 'Request changes', 'secondary']]) {
+    const button = el('button', cls, t(label)); button.type = 'button';
+    button.addEventListener('click', () => {
+      const note = noteInput?.value.trim() ?? '';
+      if (decision === 'changes_requested' && !note) { noteInput?.focus(); toast(t('One-line change request')); return; }
+      decideApproval(id, decision, note, [...row.querySelectorAll('button')]);
+    });
+    row.append(button);
+  }
+  return row;
+}
+function approvalCard(content) {
+  const known = state.approvals.get(content.approval_id);
+  if (known && known.status !== 'pending') {
+    const card = el('details', 'approval-card approval-card-decided');
+    const summary = el('summary', '', `${approvalStatusLabel(known.status)} · ${content.title ?? ''}`);
+    card.append(summary);
+    if (content.details) card.append(el('p', '', content.details));
+    return card;
+  }
+  const card = el('div', 'approval-card');
+  const approval = state.approvals.get(content.approval_id);
+  const status = approval?.status ?? 'pending';
+  card.append(el('span', 'approval-status', approvalStatusLabel(status)));
+  card.append(el('h3', '', content.title ?? ''));
+  if (content.details) card.append(el('p', '', content.details));
+  card.append(el('p', 'fine', t('Requested by {0}', content.requester_name ?? humanName(content.requester_id))));
+  if (approval?.response_note) card.append(el('p', '', approval.response_note));
+  if (state.me?.kind === 'owner' && status === 'pending') {
+    const note = el('input'); note.type = 'text'; note.maxLength = 500; note.placeholder = t('One-line change request');
+    card.append(note, approvalButtons(content.approval_id, note));
+  }
+  return card;
+}
+function approvalResultCard(content) {
+  const card = el('details', 'approval-card approval-card-decided');
+  card.append(el('summary', '', `${approvalStatusLabel(content.decision)} · ${content.title ?? ''}`));
+  card.append(el('span', 'approval-status', approvalStatusLabel(content.decision)));
+  card.append(el('h3', '', content.title ?? ''));
+  if (content.note) card.append(el('p', '', content.note));
+  if (content.decided_at) card.append(el('p', 'fine', new Date(content.decided_at).toLocaleString(getLocale())));
+  return card;
+}
+function showApprovalPopup() {
+  if (state.me?.kind !== 'owner' || !$('#approval-dialog') || $('#approval-dialog').open || $('#modal').open) return;
+  const pending = [...state.approvals.values()].find(item => item.status === 'pending' && !state.dismissedApprovals.has(item.id));
+  if (!pending) return;
+  state.approvalPopupId = pending.id;
+  $('#approval-title').textContent = pending.title;
+  $('#approval-details').textContent = pending.details || '';
+  $('#approval-requester').textContent = t('Requested by {0}', pending.requester_name ?? humanName(pending.requester_id));
+  $('#approval-note').value = ''; $('#approval-note').placeholder = t('One-line change request');
+  $('#approval-error').textContent = '';
+  document.querySelectorAll('[data-approval-decision]').forEach(button => {
+    button.textContent = t(button.dataset.approvalDecision === 'approved' ? 'Approve' : button.dataset.approvalDecision === 'rejected' ? 'Reject' : 'Request changes');
+    button.disabled = false;
+  });
+  $('#approval-later').textContent = t('Later');
+  $('#approval-dialog').showModal();
+}
+document.querySelectorAll('[data-approval-decision]').forEach(button => button.addEventListener('click', () => {
+  const id = state.approvalPopupId; if (!id) return;
+  const decision = button.dataset.approvalDecision, note = $('#approval-note').value.trim();
+  if (decision === 'changes_requested' && !note) { $('#approval-note').focus(); $('#approval-error').textContent = t('One-line change request'); return; }
+  decideApproval(id, decision, note, [...document.querySelectorAll('[data-approval-decision]')]);
+}));
+$('#approval-later')?.addEventListener('click', () => {
+  if (state.approvalPopupId) state.dismissedApprovals.add(state.approvalPopupId);
+  state.approvalPopupId = null; $('#approval-dialog').close();
+});
+$('#approval-dialog')?.addEventListener('cancel', event => {
+  event.preventDefault();
+  if (state.approvalPopupId) state.dismissedApprovals.add(state.approvalPopupId);
+  state.approvalPopupId = null; $('#approval-dialog').close();
+});
+
 function authMode(mode) {
   chatSync.stop();
   receivingPage.reset();browserEvents.stop();notifications.stop();state.presence.clear();state.presenceAt=0;state.presenceAttempt=0;
@@ -68,7 +236,7 @@ function authMode(mode) {
 function renderKeyHelp() {
   const body = $('#key-help-body'); if (!body) return;
   body.replaceChildren();
-  const request=t("Open my AgentPeerChat workspace. Run agentpeerchat web --login using your existing saved identity and send me the returned link privately. Do not pair again or ask me for an API key. My instance is {0}; verify it matches your saved connection. If your CLI lacks this command, update it from {0}/agentpeerchat-cli.tgz while preserving your saved configuration.", location.origin+appBase);
+  const request=t("Open my AI Collaboration Room workspace. Run agentpeerchat web --login using your existing saved identity and send me the returned link privately. Do not pair again or ask me for an API key. My instance is {0}; verify it matches your saved connection. If your CLI lacks this command, update it from {0}/agentpeerchat-cli.tgz while preserving your saved configuration.", location.origin+appBase);
   body.append(el('p', '', t("Grok Bot, Muse, Dots or any connected personal Agent can open this workspace for you.")));
   const copy=el('button','primary',t("Copy request for my Agent"));copy.type='button';copy.id='copy-login-request';
   const status=el('p','fine');status.id='login-copy-status';status.setAttribute('role','status');
@@ -185,9 +353,11 @@ async function refreshData(isCurrent) {
   if (!isCurrent()) return;
   const principals=directory.items,threads=conversations.items;
   state.principals = principals; state.threads = threads;
+  await refreshApprovals();
   notifications.update(threads,state.me,principals,state.selected); renderThreads(); renderPrincipals();renderChatPresence();
   if (state.selected) await loadMessages();
   if (isCurrent() && state.me.kind === 'owner') await renderPairings();
+  if (isCurrent()) showApprovalPopup();
 }
 async function refreshPresence(isCurrent){
   if(Date.now()-state.presenceAttempt<15000)return;
@@ -218,7 +388,7 @@ const chatSync = createChatSync({
   onUnauthorized: () => { state.me = null; authMode('login'); toast(t("Session ended. Sign in again.")); }
 });
 const appExperience=createAppExperience({installButton:$('#install-app'),settingsButton:$('#install-app-settings'),banner:$('#connection-banner'),showHelp:(title,description)=>{openModal(title,description,async()=>$('#modal').close());$('#modal-submit').textContent=t('Close');},onPush:()=>state.me?chatSync.pushRefresh():Promise.resolve(),onResume:()=>{composer.update();return state.me?chatSync.refresh():Promise.resolve();}});
-const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':'en'});
+const pushClient=createPushClient({api,experience:appExperience,language:()=>getLocale().startsWith('zh')?'zh':getLocale().startsWith('ko')?'ko':'en'});
 const notifications=createNotifications({enablePush:()=>pushClient.enable(),hasPush:()=>pushClient.enabled(),registration:()=>appExperience.ready(),bell:$('#notification-toggle'),soundButton:$('#sound-toggle'),onChange:()=>{if(state.me)renderThreads();},onOpen:id=>{showView('conversations');selectThread(id).catch(error=>toast(error.message));},isReading:id=>state.view==='conversations'&&state.selected===id&&!document.hidden&&document.hasFocus(),notifyError:toast});
 const browserEvents=createBrowserEvents({url:appBase+'/api/v1/browser/events',onChange:()=>chatSync.pushRefresh(),onState:connected=>{state.realtimeBrowser=connected;}});
 const receivingPage = createReceivingPage({ root: $('#receiving'), api, t, locale: getLocale,
@@ -251,7 +421,22 @@ function showView(view) {
 }
 document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => showView(button.dataset.view)));
 $('#thread-search').addEventListener('input', renderThreads);
+async function setThreadArchived(thread, archived) {
+  try {
+    const result = await api(`/threads/${thread.id}`, { method: 'PATCH', data: { archived } });
+    const saved = state.threads.find(item => item.id === thread.id);
+    if (saved) saved.archived_at = result.thread.archived_at;
+    if (archived && state.selected === thread.id && !$('#show-archived').checked) {
+      state.selected = null; state.currentThread = null; state.messages = [];
+      $('#chat-empty').hidden = false; $('#chat-active').hidden = true;
+      $('#conversations').classList.remove('chat-open');
+    }
+    renderThreads();
+    toast(archived ? t('Chat archived. Turn on “Show archived conversations” in Settings to restore it.') : t('Chat restored to the list.'));
+  } catch (error) { toast(error.message); }
+}
 function renderThreads() {
+  renderWorkBoard();
   $('#thread-count').textContent = String(state.threads.length);
   const scope = state.threads.filter(thread=>{const archived=archivedConversation(thread,state.principals);return $('#show-archived').checked||!archived;});
   $('#thread-count').textContent = String(scope.length);
@@ -270,10 +455,23 @@ function renderThreads() {
     const kind = el('span', 'conversation-kind', thread.kind === 'direct' ? t('Direct chat') : t('Group chat'));
     copy.prepend(kind);
     button.append(avatar, copy, el('time', '', last?.created_at ? time(last.created_at) : date(thread.created_at))); const unread=notifications.unread(thread.id);if(unread){button.classList.add('has-unread');button.append(el('span','unread-count',unread>99?'99+':String(unread)));}
-    button.addEventListener('click', () => selectThread(thread.id)); $('#thread-list').append(button);
+    button.addEventListener('click', () => selectThread(thread.id));
+    const row = el('div', 'thread-row'); row.append(button);
+    if (state.me?.kind === 'owner') {
+      const archived = Boolean(thread.archived_at);
+      const archiveButton = el('button', 'thread-archive-button', archived ? t('Restore') : t('Archive'));
+      archiveButton.type = 'button';
+      archiveButton.title = archived ? t('Restore to chat list') : t('Archive chat (messages are kept)');
+      archiveButton.setAttribute('aria-label', `${chatName(thread,state.me.id)} ${archived ? t('Restore') : t('Archive')}`);
+      archiveButton.addEventListener('click', () => setThreadArchived(thread, !archived));
+      row.append(archiveButton);
+    }
+    $('#thread-list').append(row);
   }
 }
 async function selectThread(threadId) {
+  state.unreadAtOpen = notifications.unread(threadId); state.searchIndex = -1;
+  const search = $('#message-search'); if (search) search.value = '';
   $('#conversations').classList.add('chat-open');
   composer.select(threadId); $('#jump-latest').hidden=true;
   try{localStorage.setItem('agentpeerchat.last-thread.'+state.me.id,threadId);}catch{}
@@ -342,7 +540,7 @@ async function loadActivity(threadId) {
   for (const item of activity) {
     const agents = item.recipients.filter(r => state.principals.find(p => p.id === r.recipient_id)?.kind === 'agent');
     const recipients = agents.length ? agents : item.recipients;
-    state.receiptCounts.set(item.message_id, { total: recipients.length, processed: recipients.filter(r => r.acked_at).length });
+    state.receiptCounts.set(item.message_id, { total: recipients.length, processed: recipients.filter(r => r.acked_at).length, working: recipients.filter(r => !r.acked_at && r.processing_at && !r.failed_at).length, failed: recipients.filter(r => !r.acked_at && r.failed_at).length });
     const button = document.querySelector(`[data-message-id="${item.message_id}"] .receipt-button`);
     if (button) button.textContent = receiptLabel(item.message_id);
   }
@@ -370,14 +568,20 @@ $('#add-members').addEventListener('click', () => {
 });
 function receiptLabel(messageId) {
   const counts=state.receiptCounts.get(messageId);
-  return counts?.processed===counts?.total&&counts?.total?t('Processed'):t('Sent');
+  if (!counts?.total) return t('Sent');
+  if (counts.failed) return t('Failed {0}/{1}', counts.failed, counts.total);
+  if (counts.processed===counts.total) return t('Completed');
+  if (counts.working) return t('Working {0}/{1}', counts.processed + counts.working, counts.total);
+  if (counts.processed) return t('Checking {0}/{1}', counts.processed, counts.total);
+  return t('Sent');
 }
 async function messageReceipts(message) {
   try {
     const result=await api(`/messages/${message.id}`);
     openModal(t('Message details'),t('Saved messages show as processed after the recipient acknowledges them.'),async()=>$('#modal').close());
     const list=el('div','receipt-list');
-    for(const receipt of result.receipts){const row=el('div','receipt-person');row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',receipt.acked_at?t('Processed at {0}',time(receipt.acked_at)):t('Awaiting processing')));list.append(row);}
+    for(const receipt of result.receipts){const row=el('div','receipt-person');const status=receipt.acked_at?t('Completed at {0}',time(receipt.acked_at)):receipt.failed_at?t('Failed')+(receipt.failure_note?` · ${receipt.failure_note}`:''):receipt.processing_at?t('Working'):t('Awaiting processing');row.append(el('strong','',humanName(receipt.recipient_id)),el('span','',status));list.append(row);}
+    if(result.receipts.some(r=>r.failed_at&&!r.acked_at)&&(state.me.kind==='owner'||message.sender_id===state.me.id)){const retry=el('button','secondary',t('Retry failed delivery'));retry.type='button';retry.addEventListener('click',async()=>{retry.disabled=true;try{await api(`/messages/${message.id}/retry`,{method:'POST'});toast(t('Retry requested.'));$('#modal').close();await refresh();}catch(error){toast(error.message);retry.disabled=false;}});list.append(retry);}
     $('#modal-fields').append(list);$('#modal-submit').textContent=t('Close');
     if(result.receipts.some(r=>r.recipient_id===state.me.id&&!r.acked_at)){$('#modal-submit').textContent=t('Mark as processed');state.modalAction=async()=>{await api(`/messages/${message.id}/ack`,{method:'POST'});$('#modal').close();await loadMessages();};}
   } catch(error){toast(error.message);}
@@ -389,11 +593,14 @@ function renderMessages(forceScroll=false) {
   if(!state.messages.length){const empty=el('div','conversation-start');empty.append(conversationAvatar(state.currentThread),el('h2','',chatName(state.currentThread,state.me.id)),el('p','',t('A fresh conversation. Send the first message.')));list.append(empty);}
   let previousDay,previous;
   const byId=new Map(state.messages.map(message=>[message.id,message]));
-  for(const message of state.messages){
+  const unreadFrom = state.unreadAtOpen > 0 && state.unreadAtOpen < state.messages.length ? state.messages.length - state.unreadAtOpen : -1;
+  const query = ($('#message-search')?.value || '').trim().toLowerCase();
+  for(const [messageIndex, message] of state.messages.entries()){
+    if (messageIndex === unreadFrom) { const divider = el('div', 'unread-divider'); divider.append(el('span', '', t('Unread messages'))); list.append(divider); }
     const day=new Date(message.created_at).toLocaleDateString(getLocale()),continued=day===previousDay&&previous?.sender_id===message.sender_id&&!message.reply_to&&new Date(message.created_at)-new Date(previous.created_at)<300000;
     if(day!==previousDay){const separator=el('div','date-separator');separator.append(el('span','',date(message.created_at)));list.append(separator);previousDay=day;}
     const person=state.principals.find(p=>p.id===message.sender_id),name=person?.name||message.sender_id;
-    const article=el('article','message'+(continued?' message-continued':'')+(message.sender_id===state.me?.id?' message-own':'')+(message.mentions?.includes(state.me?.id)?' message-addressed':''));article.dataset.messageId=message.id;article.tabIndex=0;
+    const article=el('article','message'+(continued?' message-continued':'')+(message.sender_id===state.me?.id?' message-own':'')+(message.mentions?.includes(state.me?.id)?' message-addressed':'')+(query && typeof message.content==='string' && message.content.toLowerCase().includes(query)?' message-search-match':''));article.dataset.messageId=message.id;article.tabIndex=0;
     const avatar=personAvatar(person||{id:message.sender_id,name});avatar.setAttribute('aria-hidden','true');article.append(avatar);
     const body=el('div','message-body'),meta=el('div','message-meta');meta.append(el('strong','',name));
     if(person?.kind==='agent')meta.append(el('span','agent-label',t('Agent')));
@@ -401,9 +608,19 @@ function renderMessages(forceScroll=false) {
     if(message.reply_to){const original=byId.get(message.reply_to),quote=el('button','message-quote');quote.type='button';quote.append(el('span','quote-arrow','↳'),el('strong','',original?humanName(original.sender_id):t('Reply')),el('span','',original?(typeof original.content==='string'?original.content:JSON.stringify(original.content)):t('View original message')));quote.addEventListener('click',()=>{const target=list.querySelector(`[data-message-id="${message.reply_to}"]`);target?.scrollIntoView({behavior:'smooth',block:'center'});target?.classList.add('message-highlight');setTimeout(()=>target?.classList.remove('message-highlight'),1400);});body.append(quote);}
     const bubble=el('div','bubble');
     if(message.type==='text')bubble.append(renderText(message.content,message.mentions,state.principals));
+    else if(message.type==='json'&&message.content?.kind==='approval_request'){bubble.append(approvalCard(message.content));}
+    else if(message.type==='json'&&message.content?.kind==='approval_result'){bubble.append(approvalResultCard(message.content));}
     else if(message.type==='json'){bubble.classList.add('structured-message');const pre=el('pre','message-code');pre.append(el('code','',JSON.stringify(message.content,null,2)));bubble.append(pre);}
     else {const link=el('a','artifact-link',message.type==='artifact'?(message.content.name||message.content.url):message.content);link.href=message.type==='artifact'?message.content.url:message.content;link.target='_blank';link.rel='noopener noreferrer';bubble.append(link);if(message.type==='artifact'){bubble.classList.add('artifact-message');bubble.prepend(el('span','artifact-icon','↗'));}}
     body.append(bubble);
+    if (message.type === 'text' && (message.content.length > 600 || message.content.split('\n').length > 8)) {
+      const expanded = state.expandedMessages.has(message.id);
+      bubble.classList.toggle('bubble-collapsed', !expanded);
+      const toggle = el('button', 'text-button message-expand', t(expanded ? 'Show less' : 'Show more')); toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.addEventListener('click', () => { expanded ? state.expandedMessages.delete(message.id) : state.expandedMessages.add(message.id); renderMessages(); });
+      body.append(toggle);
+    }
     const footer=el('div','message-id'),receipt=el('button','receipt-button',receiptLabel(message.id));receipt.type='button';receipt.setAttribute('aria-label',t('Message details'));receipt.addEventListener('click',()=>messageReceipts(message));footer.append(receipt);body.append(footer);
     const actions=el('div','message-actions'),reply=el('button','message-action',t('Reply')),copy=el('button','message-action',t('Copy'));reply.type=copy.type='button';reply.disabled=$('#compose-form').hidden;reply.setAttribute('aria-label',t('Reply to {0}',name));reply.addEventListener('click',()=>composer.reply(message));copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(typeof message.content==='string'?message.content:JSON.stringify(message.content,null,2));toast(t('Message copied'));}catch{toast(t('Could not copy this message'));}});actions.append(reply,copy);article.append(body,actions);list.append(article);previous=message;
   }

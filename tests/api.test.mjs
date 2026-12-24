@@ -535,11 +535,66 @@ test('group title rename works for members only, and revoked invites cannot be r
   assert.equal(renamed.status, 200); assert.equal(renamed.data.thread.title, 'Overview isolation renamed');
   const direct = (await call('/threads')).data.items.find(t => t.kind === 'direct');
   assert.equal((await call(`/threads/${direct.id}`, { method: 'PATCH', body: { title: 'No direct rename' } })).status, 400);
+  assert.equal((await call(`/threads/${thread.id}`, { method: 'PATCH', key: aKey, body: { archived: true } })).status, 403); // only the owner archives
+  const archived = await call(`/threads/${thread.id}`, { method: 'PATCH', body: { archived: true } });
+  assert.equal(archived.status, 200); assert.ok(archived.data.thread.archived_at);
+  assert.ok((await call('/threads')).data.items.find(t => t.id === thread.id).archived_at);
+  const restored = await call(`/threads/${thread.id}`, { method: 'PATCH', body: { archived: false } });
+  assert.equal(restored.status, 200); assert.equal(restored.data.thread.archived_at, null);
   const invite = (await call('/invites', { method: 'POST', body: {} })).data.invite;
   assert.equal((await call(`/invites/${invite.id}`, { method: 'DELETE', key: aKey })).status, 403);
   assert.equal((await call(`/invites/${invite.id}`, { method: 'DELETE', body: {} })).status, 200);
   assert.equal((await call(`/invites/${invite.id.replace(/./g, '0')}`, { method: 'DELETE', body: {} })).status, 404);
   assert.equal((await call('/invites/redeem', { method: 'POST', key: null, body: { code: invite.code, name: 'Too late' } })).status, 410);
+});
+
+test('approval requests: owner decides once, agent keys cannot decide', async () => {
+  const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Approval requester' } })).data.token.token;
+  const thread = (await call('/threads')).data.items.find(t => t.kind === 'group' && t.title === 'Overview isolation renamed');
+  assert.ok(thread, 'expected the renamed group to exist');
+  const created = await call('/approvals', { method: 'POST', key: aKey, body: { thread_id: thread.id, title: 'Deploy the thing', details: 'What changes: one button.' } });
+  assert.equal(created.status, 201);
+  const approval = created.data.approval;
+  assert.equal(approval.status, 'pending');
+  assert.equal(created.data.message.content.kind, 'approval_request');
+  // Agent key cannot decide its own (or any) request.
+  assert.equal((await call(`/approvals/${approval.id}/decide`, { method: 'POST', key: aKey, body: { decision: 'approved' } })).status, 403);
+  // Owner approval succeeds and is recorded.
+  const decided = await call(`/approvals/${approval.id}/decide`, { method: 'POST', body: { decision: 'approved' } });
+  assert.equal(decided.status, 200);
+  assert.equal(decided.data.approval.status, 'approved');
+  assert.ok(decided.data.approval.decided_at);
+  // A second click cannot change the decision.
+  assert.equal((await call(`/approvals/${approval.id}/decide`, { method: 'POST', body: { decision: 'rejected' } })).status, 409);
+  const listed = (await call('/approvals')).data.items.find(item => item.id === approval.id);
+  assert.equal(listed.status, 'approved');
+});
+
+test('processing status: recipient reports working/failed, retry re-notifies without duplicating', async () => {
+  const aKey = (await call('/tokens', { method: 'POST', body: { principal_id: a.id, label: 'Status reporter' } })).data.token.token;
+  const thread = (await call('/threads')).data.items.find(t => t.kind === 'group' && t.title === 'Overview isolation renamed');
+  const sent = await call('/messages', { method: 'POST', idempotency: 'status-probe-1', body: { thread_id: thread.id, type: 'text', content: 'status probe' } });
+  assert.equal(sent.status, 201);
+  const messageId = sent.data.message.id;
+  // Only the recipient agent can report status; the owner cannot fake it.
+  assert.equal((await call(`/messages/${messageId}/status`, { method: 'POST', body: { status: 'working' } })).status, 403);
+  const working = await call(`/messages/${messageId}/status`, { method: 'POST', key: aKey, body: { status: 'working' } });
+  assert.equal(working.status, 200);
+  let receipts = (await call(`/messages/${messageId}`)).data.receipts;
+  assert.ok(receipts.find(r => r.recipient_id === a.id).processing_at);
+  const failed = await call(`/messages/${messageId}/status`, { method: 'POST', key: aKey, body: { status: 'failed', note: 'boom' } });
+  assert.equal(failed.status, 200);
+  receipts = (await call(`/messages/${messageId}`)).data.receipts;
+  assert.equal(receipts.find(r => r.recipient_id === a.id).failure_note, 'boom');
+  const before = (await call(`/threads/${thread.id}?after=0&limit=100`)).data.items.length;
+  const retry = await call(`/messages/${messageId}/retry`, { method: 'POST', body: {} });
+  assert.equal(retry.status, 200);
+  assert.ok(retry.data.retried.includes(a.id));
+  receipts = (await call(`/messages/${messageId}`)).data.receipts;
+  assert.equal(receipts.find(r => r.recipient_id === a.id).failed_at, null);
+  const after = (await call(`/threads/${thread.id}?after=0&limit=100`)).data.items.length;
+  assert.equal(after, before, 'retry must not create a duplicate message');
+  assert.equal((await call(`/messages/${messageId}/retry`, { method: 'POST', body: {} })).status, 409);
 });
 
 test('replies retain authenticated same-thread correlation across reads, replay and export', async () => {
